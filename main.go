@@ -10,9 +10,13 @@ import (
 
 var Version = "dev"
 
-var log = plain.New()
+var log = plain.New(plain.WithLevel(plain.LevelPrint))
 
 func main() {
+	if os.Getenv("GETUP_DEBUG") == "1" {
+		log.SetLevel(plain.LevelDebug)
+	}
+
 	filters := make(map[string]bool, len(os.Args)-1)
 
 	for _, arg := range os.Args[1:] {

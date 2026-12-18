@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,42 +29,33 @@ func (t *Task) Connect(home string, config scfg.Config, hosts scfg.KnownHosts) e
 
 	addr := server.Addr()
 
-	timeout := server.Timeout(10 * time.Second)
-
 	cfg := &ssh.ClientConfig{
 		User:              server.DefaultUser(),
 		Auth:              auth,
 		HostKeyCallback:   hosts.HostKeyCallback(),
-		HostKeyAlgorithms: hosts.HostKeyAlgorithms(addr),
-		Timeout:           timeout,
-		Config: ssh.Config{
-			Ciphers: []string{
-				"aes128-gcm@openssh.com",
-				"chacha20-poly1305@openssh.com",
-				"aes256-gcm@openssh.com",
-				"aes128-ctr",
-				"aes256-ctr",
-			},
+		HostKeyAlgorithms: hostKeyAlgorithms(hosts, addr),
+		Timeout:           server.Timeout(10 * time.Second),
+		Ciphers: []string{
+			"aes128-gcm@openssh.com",
+			"chacha20-poly1305@openssh.com",
+			"aes256-gcm@openssh.com",
+			"aes128-ctr",
+			"aes256-ctr",
 		},
 	}
 
-	dialer := net.Dialer{
-		Timeout: timeout,
-	}
-
-	netConn, err := dialer.Dial("tcp", addr)
+	client, err := ssh.Dial("tcp", addr, cfg)
 	if err != nil {
 		return err
 	}
 
-	sshConn, channels, requests, err := ssh.NewClientConn(netConn, addr, cfg)
-	if err != nil {
-		netConn.Close()
+	if metadata, ok := client.Conn.(ssh.AlgorithmsConnMetadata); ok {
+		algorithms := metadata.Algorithms()
 
-		return err
+		log.Debugf("SSH %s: kex=%s host_key=%s read_cipher=%s write_cipher=%s\n", t.Server, algorithms.KeyExchange, algorithms.HostKey, algorithms.Read.Cipher, algorithms.Write.Cipher)
 	}
 
-	t.client = ssh.NewClient(sshConn, channels, requests)
+	t.client = client
 
 	return nil
 }
@@ -200,6 +191,50 @@ func (t *Task) backupCommand() string {
 	script.WriteString("exit \"$primary_status\"\n")
 
 	return script.String()
+}
+
+func hostKeyAlgorithms(hosts scfg.KnownHosts, addr string) []string {
+	algorithms := hosts.HostKeyAlgorithms(addr)
+	if algorithms == nil {
+		// A nil list would let SSH offer legacy host signatures.
+		return ssh.SupportedAlgorithms().HostKeys
+	}
+
+	// scfg appends unmatched algorithms too. Ask it to match just the
+	// hybrid pins and CAs before moving either algorithm ahead of known keys.
+	hybrid := make(scfg.KnownHosts)
+	authorities := make(scfg.KnownHosts)
+
+	for patterns, entries := range hosts {
+		for index := range entries {
+			entry := &entries[index]
+
+			switch {
+			case entry.Marker == "@cert-authority":
+				authorities[patterns] = entries[index : index+1]
+			case entry.Marker == "" && entry.Type == ssh.KeyAlgoMLDSA44Ed25519:
+				hybrid[patterns] = entries[index : index+1]
+			}
+		}
+	}
+
+	if hybrid.HostKeyAlgorithms(addr) != nil {
+		preferHostKey(algorithms, ssh.KeyAlgoMLDSA44Ed25519)
+	}
+
+	if authorities.HostKeyAlgorithms(addr) != nil {
+		preferHostKey(algorithms, ssh.CertAlgoMLDSA44Ed25519)
+	}
+
+	return algorithms
+}
+
+func preferHostKey(algorithms []string, name string) {
+	index := slices.Index(algorithms, name)
+	if index > 0 {
+		copy(algorithms[1:], algorithms[:index])
+		algorithms[0] = name
+	}
 }
 
 func writeBackupFile(path string, password string, out *os.File, source io.Reader, wait func() error) error {

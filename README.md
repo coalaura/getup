@@ -26,7 +26,7 @@ curl -sL https://src.ws2.sh/getup/install.sh | sh
 Download the latest prebuilt version for your platform from the [releases](https://github.com/coalaura/getup/releases/latest) page.
 
 ### Build from source
-Requires Go 1.25+.
+Requires Go 1.27.5+.
 
 ```bash
 git clone https://github.com/coalaura/getup.git
@@ -89,6 +89,8 @@ tasks:
 | `compression-level` | no       | Native level for the selected algorithm; defaults to 3 (zstd), 6 (gzip/xz/zip), 1 (lz4) or 9 (bzip2) |
 | `pre`               | no       | Commands run on the remote host before the backup |
 | `post`              | no       | Commands run on the remote host after the backup |
+
+SSH uses the configured `IdentityFile` order, or tries hybrid identities such as `~/.ssh/id_mldsa44_ed25519` before classical keys when none are specified. Host keys must be trusted in `~/.ssh/known_hosts`. Set `GETUP_DEBUG=1` to log the negotiated SSH key exchange, host key algorithm and ciphers.
 
 Each task uses one SSH session. Output from `pre` and `post` commands is sent to stderr so stdout remains an archive-only stream. Once `pre` begins, `post` is attempted as cleanup even if a pre command or the backup pipeline fails. Missing remote prerequisites fail before either lifecycle stage runs.
 
